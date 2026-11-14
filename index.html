@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E0F12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kadans">
+<title>Kadans</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  /* Écran d'activation : l'app est chiffrée, seul un appareil activé par son propriétaire peut l'ouvrir. */
+  html,body{margin:0;background:#0E0F12;color:#F4F2EE;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+  .kz{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;box-sizing:border-box}
+  .kz[hidden],.kz [hidden]{display:none !important}
+  .kz-card{width:100%;max-width:380px;display:flex;flex-direction:column;gap:14px;text-align:center}
+  .kz-card img{width:72px;height:72px;border-radius:18px;margin:0 auto}
+  .kz-card h1{margin:0;font-size:26px;letter-spacing:-.5px}
+  .kz-card p{margin:0;color:#A3A3AD;font-size:15px;line-height:1.45}
+  .kz-btn{height:48px;border:0;border-radius:14px;font-weight:600;font-size:16px;font-family:inherit;cursor:pointer;background:#FF7A45;color:#0E0F12}
+  .kz-btn.alt{background:#1A1C21;color:#F4F2EE}
+  .kz-in{height:46px;border-radius:12px;border:1px solid #2E323A;background:#17191E;color:#F4F2EE;padding:0 12px;font-size:16px;font-family:inherit}
+  .kz-msg{min-height:20px;font-size:14px;color:#A3A3AD}.kz-msg.err{color:#FF9C9C}
+  .kz-cam{position:relative;border-radius:16px;overflow:hidden;background:#000;aspect-ratio:1}
+  .kz-cam video{width:100%;height:100%;object-fit:cover;display:block}
+  .kz-wait{color:#7D7D88;font-size:14px}
+</style>
+</head>
+<body>
+<div class="kz" id="kz">
+  <div class="kz-card">
+    <img src="icon-192.png" alt="" width="72" height="72">
+    <h1>Kadans</h1>
+    <p class="kz-wait" id="kz-wait">Ouverture…</p>
+    <div id="kz-gate" hidden style="display:flex;flex-direction:column;gap:14px">
+      <p>Cette app est privée. Pour l'ouvrir sur ce téléphone, il faut une invitation de son propriétaire : un QR code ou un lien.</p>
+      <button class="kz-btn" type="button" id="kz-scan">Scanner le QR d'invitation</button>
+      <div class="kz-cam" id="kz-cam" hidden><video id="kz-video" playsinline muted></video></div>
+      <input class="kz-in" id="kz-link" type="url" placeholder="… ou colle le lien d'invitation ici" aria-label="Lien d'invitation" autocomplete="off">
+      <button class="kz-btn alt" type="button" id="kz-go">Ouvrir avec ce lien</button>
+      <p class="kz-msg" id="kz-msg" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const KEY = 'kadans.app';
+  const $ = (id) => document.getElementById(id);
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* navigation privée */ } },
+  };
+  const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  const say = (t, err) => { const m = $('kz-msg'); m.textContent = t || ''; m.className = 'kz-msg' + (err ? ' err' : ''); };
+
+  function gate(text, err) {
+    $('kz-wait').hidden = true; $('kz-gate').hidden = false;
+    say(text, err);
+  }
+
+  // Invitation : #inv=<adresse du PC>~<ticket>, échangé une seule fois contre la clé de l'app.
+  async function redeem(inv) {
+    const i = inv.lastIndexOf('~');
+    const base = inv.slice(0, i).replace(/\/$/, ''), ticket = inv.slice(i + 1);
+    if (i < 0 || !/^https:\/\//.test(base)) throw new Error('Ce lien d’invitation est abîmé.');
+    let r;
+    try {
+      r = await fetch(base + '/api/invitation/utiliser', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) });
+    } catch (e) { throw new Error('Le PC qui t’a invité ne répond pas (éteint ou redémarré). Demande-lui un nouveau lien.'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.a) throw new Error(d.erreur || 'Invitation refusée.');
+    return d;
+  }
+
+  // Lit #a=… (QR du PC) ou #inv=… (invitation), garde la clé, laisse #s/#k/#n à l'app.
+  async function apply(hashText) {
+    const h = new URLSearchParams(hashText.replace(/^#/, ''));
+    if (h.get('inv')) {
+      const d = await redeem(h.get('inv'));
+      h.delete('inv');
+      h.set('a', d.a);
+      if (d.s) { h.set('s', d.s); h.set('k', d.k); }
+      if (d.n) h.set('n', d.n);
+    }
+    if (h.get('a')) ls.set(KEY, h.get('a'));
+    // la clé reste dans l'adresse (après #, jamais envoyée au site) : « Sur l'écran d'accueil » de l'iPhone la reprend
+    history.replaceState(null, '', location.pathname + location.search + (h.toString() ? '#' + h.toString() : ''));
+  }
+
+  async function open() {
+    const k = ls.get(KEY) || new URLSearchParams(location.hash.slice(1)).get('a');
+    if (!k) { gate(''); return; }
+    let buf;
+    try {
+      const r = await fetch('app.enc', { cache: 'no-cache' });
+      if (!r.ok) throw new Error();
+      buf = new Uint8Array(await r.arrayBuffer());
+    } catch (e) { gate('Pas de connexion : ouvre Kadans une première fois avec Internet.', true); return; }
+    let bundle;
+    try {
+      if (String.fromCharCode(...buf.slice(0, 4)) !== 'KDN1') throw new Error();
+      const key = await crypto.subtle.importKey('raw', unb64(k), 'AES-GCM', false, ['decrypt']);
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(4, 16), additionalData: new TextEncoder().encode('KDN1') }, key, buf.slice(16));
+      bundle = JSON.parse(new TextDecoder().decode(plain));
+    } catch (e) {
+      gate('Ce téléphone n’est plus activé (la clé a changé). Scanne un nouveau QR ou demande une nouvelle invitation.', true);
+      return;
+    }
+    ls.set(KEY, k);
+    const st = document.createElement('style');
+    st.textContent = bundle.css;
+    document.head.append(st);
+    stopCam();
+    document.body.innerHTML = bundle.html;
+    const sc = document.createElement('script');
+    sc.textContent = bundle.js;
+    document.body.append(sc);
+  }
+
+  async function go(hashText) {
+    try { await apply(hashText); } catch (e) { gate(e.message, true); return; }
+    await open();
+  }
+
+  function fromLink(text) {
+    const t = String(text || '').trim();
+    const i = t.indexOf('#');
+    if (i < 0 || !/(^|[#&])(a|inv)=/.test(t.slice(i))) { say('Ce n’est pas un lien d’invitation Kadans.', true); return; }
+    say('Activation…');
+    go(t.slice(i));
+  }
+
+  // --- scanner le QR (jsQR, chargé seulement si besoin)
+  let stream = null, raf = 0;
+  function stopCam() {
+    cancelAnimationFrame(raf);
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    if ($('kz-cam')) $('kz-cam').hidden = true;
+  }
+  function loadJsQR() {
+    if (window.jsQR) return Promise.resolve();
+    return new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'jsqr.js'; s.onload = res; s.onerror = () => rej(new Error('Lecteur de QR indisponible.')); document.head.append(s); });
+  }
+  async function scan() {
+    if (stream) { stopCam(); return; }
+    try {
+      await loadJsQR();
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    } catch (e) { say(e.message && e.message.includes('QR') ? e.message : 'Caméra refusée : colle plutôt le lien d’invitation.', true); stopCam(); return; }
+    const v = $('kz-video'); v.srcObject = stream; $('kz-cam').hidden = false; await v.play().catch(() => {});
+    say('Vise le QR d’invitation…');
+    const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+    const tick = () => {
+      if (!stream) return;
+      if (v.videoWidth) {
+        const w = 480, h = Math.round(480 * v.videoHeight / v.videoWidth);
+        c.width = w; c.height = h; g.drawImage(v, 0, 0, w, h);
+        const code = window.jsQR(g.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+        if (code && code.data) { stopCam(); fromLink(code.data); return; }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  $('kz-scan').onclick = scan;
+  $('kz-go').onclick = () => fromLink($('kz-link').value);
+  $('kz-link').addEventListener('keydown', (e) => { if (e.key === 'Enter') fromLink($('kz-link').value); });
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  // lien d'invitation ouvert alors que cet écran est déjà affiché (même page, seule la partie # change)
+  window.addEventListener('hashchange', () => {
+    if (document.getElementById('kz-gate') && /(^|[#&])(a|inv)=/.test(location.hash)) go(location.hash);
+  });
+  go(location.hash);
+})();
+</script>
+</body>
+</html>
