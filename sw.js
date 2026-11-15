@@ -1,5 +1,5 @@
 /* Kadans — service worker : garde l'app disponible sans connexion. */
-const CACHE = 'kadans-v91';
+const CACHE = 'kadans-v92';
 // app.enc : l'app chiffrée (index.html ne l'ouvre qu'avec la clé d'un appareil activé)
 const SHELL = ['./', './index.html', './app.enc', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png', './jsqr.js'];
 
